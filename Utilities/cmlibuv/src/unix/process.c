@@ -61,7 +61,8 @@ extern char **environ;
 #endif
 
 #if defined(__linux__) || \
-    defined(__GNU__)
+    defined(__GNU__) || \
+    defined(__WOS__)
 # include <grp.h>
 #endif
 

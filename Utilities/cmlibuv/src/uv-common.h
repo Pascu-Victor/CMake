@@ -42,6 +42,44 @@
 # include <stdatomic.h>
 #endif
 
+#if defined(__WOS__) && (defined(__GNUC__) || defined(__clang__))
+#undef atomic_load
+#undef atomic_load_explicit
+#undef atomic_store
+#undef atomic_store_explicit
+#undef atomic_exchange
+#undef atomic_exchange_explicit
+#undef atomic_compare_exchange_strong
+#undef atomic_compare_exchange_strong_explicit
+#undef atomic_fetch_add
+#define uv__wos_atomic_ptr(p)                                                \
+  _Generic((p),                                                              \
+           _Atomic int*: (int*) (p),                                         \
+           _Atomic unsigned*: (unsigned*) (p),                               \
+           _Atomic long*: (long*) (p),                                       \
+           _Atomic uintptr_t*: (uintptr_t*) (p),                             \
+           default: (p))
+#define atomic_load_explicit(p, mo)                                          \
+  __atomic_load_n(uv__wos_atomic_ptr(p), mo)
+#define atomic_load(p)                                                       \
+  atomic_load_explicit(p, __ATOMIC_SEQ_CST)
+#define atomic_store_explicit(p, v, mo)                                      \
+  __atomic_store_n(uv__wos_atomic_ptr(p), v, mo)
+#define atomic_store(p, v)                                                   \
+  atomic_store_explicit(p, v, __ATOMIC_SEQ_CST)
+#define atomic_exchange_explicit(p, v, mo)                                   \
+  __atomic_exchange_n(uv__wos_atomic_ptr(p), v, mo)
+#define atomic_exchange(p, v)                                                \
+  atomic_exchange_explicit(p, v, __ATOMIC_SEQ_CST)
+#define atomic_compare_exchange_strong_explicit(p, e, d, s, f)               \
+  __atomic_compare_exchange_n(uv__wos_atomic_ptr(p), e, d, 0, s, f)
+#define atomic_compare_exchange_strong(p, e, d)                              \
+  atomic_compare_exchange_strong_explicit(p, e, d,                           \
+                                          __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+#define atomic_fetch_add(p, v)                                               \
+  __atomic_fetch_add(uv__wos_atomic_ptr(p), v, __ATOMIC_SEQ_CST)
+#endif
+
 #if EDOM > 0
 # define UV__ERR(x) (-(x))
 #else
@@ -69,6 +107,9 @@ extern int snprintf(char*, size_t, const char*, ...);
 #ifdef _MSC_VER
 #define uv__exchange_int_relaxed(p, v)                                        \
   InterlockedExchangeNoFence((LONG volatile*)(p), v)
+#elif defined(__WOS__) && (defined(__GNUC__) || defined(__clang__))
+#define uv__exchange_int_relaxed(p, v)                                        \
+  __atomic_exchange_n((p), v, __ATOMIC_RELAXED)
 #else
 #define uv__exchange_int_relaxed(p, v)                                        \
   atomic_exchange_explicit((_Atomic int*)(p), v, memory_order_relaxed)
