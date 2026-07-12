@@ -23,6 +23,20 @@ bool NoAmbiguousExtensions(cmMakefile const& makefile)
     makefile.GetPolicyStatus(cmPolicies::CMP0187) == cmPolicies::NEW;
 }
 
+#if defined(__WOS__)
+bool WOSDirectoryEntryMayExist(cmMakefile const* makefile,
+                               std::string const& path)
+{
+  std::string const dir = cmSystemTools::GetFilenamePath(path);
+  std::string const name = cmSystemTools::GetFilenameName(path);
+  if (name.empty()) {
+    return true;
+  }
+  auto const& content = makefile->GetGlobalGenerator()->GetDirectoryContent(dir);
+  return content.find(name) != content.end();
+}
+#endif
+
 cmSourceFileLocation::cmSourceFileLocation(cmSourceFileLocation const& loc)
   : Makefile(loc.Makefile)
 {
@@ -132,7 +146,11 @@ void cmSourceFileLocation::UpdateExtension(std::string const& name)
       tryPath += "/";
     }
     tryPath += this->Name;
-    if (cmSystemTools::FileExists(tryPath, true)) {
+    if (
+#if defined(__WOS__)
+      WOSDirectoryEntryMayExist(this->Makefile, tryPath) &&
+#endif
+      cmSystemTools::FileExists(tryPath, true)) {
       // We found a source file named by the user on disk.  Trust it's
       // extension.
       this->Name = cmSystemTools::GetFilenameName(name);

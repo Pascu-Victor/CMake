@@ -1804,8 +1804,8 @@ void cmSystemTools::GlobDirs(std::string const& path,
     for (unsigned int i = 0; i < d.GetNumberOfFiles(); ++i) {
       std::string const& f = d.GetFileName(i);
       if (f != "." && f != "..") {
-        std::string fname = cmStrCat(startPath, '/', f);
-        if (cmSystemTools::FileIsDirectory(fname)) {
+        if (d.FileIsDirectory(i)) {
+          std::string fname = cmStrCat(startPath, '/', f);
           fname += finishPath;
           cmSystemTools::GlobDirs(fname, files);
         }
@@ -1835,17 +1835,20 @@ bool cmSystemTools::SimpleGlob(std::string const& glob,
     for (unsigned int i = 0; i < d.GetNumberOfFiles(); ++i) {
       std::string const& sfname = d.GetFileName(i);
       if (sfname != "." && sfname != "..") {
+        if (type != 0) {
+          bool const isDirectory = d.FileIsDirectory(i);
+          if (type > 0 && isDirectory) {
+            continue;
+          }
+          if (type < 0 && !isDirectory) {
+            continue;
+          }
+        }
         std::string fname = path;
         if (path.back() != '/') {
           fname += "/";
         }
         fname += sfname;
-        if (type > 0 && cmSystemTools::FileIsDirectory(fname)) {
-          continue;
-        }
-        if (type < 0 && !cmSystemTools::FileIsDirectory(fname)) {
-          continue;
-        }
         if (cmHasPrefix(sfname, ppath)) {
           files.push_back(fname);
           res = true;

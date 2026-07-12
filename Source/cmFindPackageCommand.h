@@ -209,7 +209,8 @@ private:
   bool CheckDirectory(std::string const& dir, PackageDescriptionType type);
   bool FindConfigFile(std::string const& dir, PackageDescriptionType type,
                       std::string& file, FoundPackageMode& foundMode);
-  bool CheckVersion(std::string const& config_file);
+  bool CheckVersion(std::string const& config_file,
+                    std::set<std::string> const* directoryContent = nullptr);
   bool CheckVersionFile(std::string const& version_file,
                         std::string& result_version);
   bool SearchPrefix(std::string const& prefix);

@@ -355,19 +355,7 @@ bool IncludeByVariable(cmExecutionStatus& status, std::string const& variable)
     }
     std::string includeFile = cmSystemTools::CollapseFullPath(
       filePath, mf.GetCurrentSourceDirectory());
-    if (!cmSystemTools::FileExists(includeFile)) {
-      status.SetError(
-        cmStrCat("could not find requested file:\n  ", filePath));
-      failed = true;
-      continue;
-    }
-    if (cmSystemTools::FileIsDirectory(includeFile)) {
-      status.SetError(
-        cmStrCat("requested file is a directory:\n  ", filePath));
-      failed = true;
-      continue;
-    }
-
+#if defined(__WOS__)
     bool const readit = mf.ReadDependentFile(filePath);
     if (readit) {
       // If the included file ran successfully, continue to the next file
@@ -378,6 +366,42 @@ bool IncludeByVariable(cmExecutionStatus& status, std::string const& variable)
       failed = true;
       continue;
     }
+
+    cmSystemTools::Stat_t includeFileStat;
+    bool const includeFileMissing =
+      cmSystemTools::Stat(includeFile, &includeFileStat) != 0;
+    bool const includeFileIsDirectory =
+      !includeFileMissing && S_ISDIR(includeFileStat.st_mode);
+#else
+    bool const includeFileMissing = !cmSystemTools::FileExists(includeFile);
+    bool const includeFileIsDirectory =
+      cmSystemTools::FileIsDirectory(includeFile);
+#endif
+    if (includeFileMissing) {
+      status.SetError(
+        cmStrCat("could not find requested file:\n  ", filePath));
+      failed = true;
+      continue;
+    }
+    if (includeFileIsDirectory) {
+      status.SetError(
+        cmStrCat("requested file is a directory:\n  ", filePath));
+      failed = true;
+      continue;
+    }
+
+#if !defined(__WOS__)
+    bool const readit = mf.ReadDependentFile(filePath);
+    if (readit) {
+      // If the included file ran successfully, continue to the next file
+      continue;
+    }
+
+    if (cmSystemTools::GetFatalErrorOccurred()) {
+      failed = true;
+      continue;
+    }
+#endif
 
     status.SetError(cmStrCat("could not load requested file:\n  ", filePath));
     failed = true;

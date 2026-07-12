@@ -72,6 +72,31 @@
 #include "cmXcFramework.h"
 #include "cmake.h"
 
+#if defined(__WOS__)
+namespace {
+bool cmWOSDirectoryContentCanSkipRestat(std::string const& dir)
+{
+  if (dir.empty()) {
+    return false;
+  }
+
+  static std::string const cmakeModulesRoot =
+    cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules");
+  static std::string const cmakeModulesRootWithSlash =
+    cmStrCat(cmakeModulesRoot, '/');
+
+  if (dir == cmakeModulesRoot || cmHasPrefix(dir, cmakeModulesRootWithSlash)) {
+    return true;
+  }
+
+  return dir == "/usr" || cmHasPrefix(dir, "/usr/") || dir == "/bin" ||
+    cmHasPrefix(dir, "/bin/") || dir == "/sbin" ||
+    cmHasPrefix(dir, "/sbin/") || dir == "/lib" || cmHasPrefix(dir, "/lib/") ||
+    dir == "/libexec" || cmHasPrefix(dir, "/libexec/");
+}
+}
+#endif
+
 #if !defined(CMAKE_BOOTSTRAP)
 #  include <cm3p/json/value.h>
 #  include <cm3p/json/writer.h>
@@ -789,14 +814,51 @@ void cmGlobalGenerator::EnableLanguage(
       }
       std::string absSetupFile = cmSystemTools::CollapseFullPath(
         setupFile, mf->GetCurrentSourceDirectory());
-      if (!cmSystemTools::FileExists(absSetupFile)) {
+#if defined(__WOS__)
+      if (mf->ReadListFile(absSetupFile)) {
+        continue;
+      }
+      if (cmSystemTools::GetFatalErrorOccurred()) {
+        mf->GetState()->SetInTopLevelIncludes(false);
+        return;
+      }
+
+      cmSystemTools::Stat_t absSetupFileStat;
+      bool const absSetupFileMissing =
+        cmSystemTools::Stat(absSetupFile, &absSetupFileStat) != 0;
+      bool const absSetupFileIsDirectory =
+        !absSetupFileMissing && S_ISDIR(absSetupFileStat.st_mode);
+      if (absSetupFileMissing) {
         cmSystemTools::Error(
           cmStrCat("CMAKE_PROJECT_TOP_LEVEL_INCLUDES file does not exist: ",
                    setupFile));
         mf->GetState()->SetInTopLevelIncludes(false);
         return;
       }
-      if (cmSystemTools::FileIsDirectory(absSetupFile)) {
+      if (absSetupFileIsDirectory) {
+        cmSystemTools::Error(
+          cmStrCat("CMAKE_PROJECT_TOP_LEVEL_INCLUDES file is a directory: ",
+                   setupFile));
+        mf->GetState()->SetInTopLevelIncludes(false);
+        return;
+      }
+      cmSystemTools::Error(cmStrCat(
+        "Failed reading CMAKE_PROJECT_TOP_LEVEL_INCLUDES file: ", setupFile));
+      mf->GetState()->SetInTopLevelIncludes(false);
+      return;
+#else
+      bool const absSetupFileMissing =
+        !cmSystemTools::FileExists(absSetupFile);
+      bool const absSetupFileIsDirectory =
+        cmSystemTools::FileIsDirectory(absSetupFile);
+      if (absSetupFileMissing) {
+        cmSystemTools::Error(
+          cmStrCat("CMAKE_PROJECT_TOP_LEVEL_INCLUDES file does not exist: ",
+                   setupFile));
+        mf->GetState()->SetInTopLevelIncludes(false);
+        return;
+      }
+      if (absSetupFileIsDirectory) {
         cmSystemTools::Error(
           cmStrCat("CMAKE_PROJECT_TOP_LEVEL_INCLUDES file is a directory: ",
                    setupFile));
@@ -810,6 +872,7 @@ void cmGlobalGenerator::EnableLanguage(
         mf->GetState()->SetInTopLevelIncludes(false);
         return;
       }
+#endif
     }
   }
   mf->GetState()->SetInTopLevelIncludes(false);
@@ -3848,6 +3911,11 @@ std::set<std::string> const& cmGlobalGenerator::GetDirectoryContent(
 {
   DirectoryContent& dc = this->DirectoryContentMap[dir];
   if (needDisk) {
+#if defined(__WOS__)
+    if (dc.LastDiskTime != -1 && cmWOSDirectoryContentCanSkipRestat(dir)) {
+      return dc.All;
+    }
+#endif
     long mt = cmSystemTools::ModifiedTime(dir);
     if (mt != dc.LastDiskTime) {
       // Reset to non-loaded directory content.

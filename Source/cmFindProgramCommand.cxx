@@ -3,12 +3,14 @@
 #include "cmFindProgramCommand.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 
 #include <cm/memory>
 #include <cmext/string_view>
 
 #include "cmFindCommon.h"
+#include "cmGlobalGenerator.h"
 #include "cmMakefile.h"
 #include "cmPolicies.h"
 #include "cmStateTypes.h"
@@ -23,6 +25,25 @@ class cmExecutionStatus;
 #  include <CoreFoundation/CFBundle.h>
 #  include <CoreFoundation/CFString.h>
 #  include <CoreFoundation/CFURL.h>
+#endif
+
+#if defined(__WOS__)
+static bool cmWOSProgramExistsAsFile(std::string const& file)
+{
+  cmSystemTools::Stat_t st;
+  if (cmSystemTools::Stat(file, &st) != 0 || S_ISDIR(st.st_mode)) {
+    return false;
+  }
+  return true;
+}
+
+static bool cmWOSProgramIsExecutableFile(std::string const& file)
+{
+  if (!cmSystemTools::TestFileAccess(file, cmsys::TEST_FILE_EXECUTE)) {
+    return false;
+  }
+  return cmWOSProgramExistsAsFile(file);
+}
 #endif
 
 struct cmFindProgramHelper
@@ -72,24 +93,50 @@ struct cmFindProgramHelper
                          // Only perform search relative to current directory
                          // if the file name contains a directory separator.
                          return n.find('/') != std::string::npos &&
-                           this->CheckDirectoryForName("", n);
+                           this->CheckDirectoryForName("", n, nullptr);
                        });
   }
   bool CheckDirectory(std::string const& path)
   {
+    std::set<std::string> const* directoryContent = nullptr;
+#ifdef __WOS__
+    if (!path.empty()) {
+      directoryContent =
+        &this->Makefile->GetGlobalGenerator()->GetDirectoryContent(path);
+    }
+#endif
     return std::any_of(this->Names.begin(), this->Names.end(),
-                       [this, &path](std::string const& n) -> bool {
-                         return this->CheckDirectoryForName(path, n);
+                       [this, &path,
+                        directoryContent](std::string const& n) -> bool {
+                         return this->CheckDirectoryForName(path, n,
+                                                            directoryContent);
                        });
   }
-  bool CheckDirectoryForName(std::string const& path, std::string const& name)
+  bool CheckDirectoryForName(
+    std::string const& path, std::string const& name,
+    std::set<std::string> const* directoryContent)
   {
     return std::any_of(this->Extensions.begin(), this->Extensions.end(),
-                       [this, &path, &name](std::string const& ext) -> bool {
+                       [this, &path, &name,
+                        directoryContent](std::string const& ext) -> bool {
+                         static_cast<void>(directoryContent);
                          if (!ext.empty() && cmHasSuffix(name, ext)) {
                            return false;
                          }
                          std::string testNameExt = cmStrCat(name, ext);
+#ifdef __WOS__
+                         if (directoryContent != nullptr &&
+                             testNameExt.find('/') == std::string::npos &&
+                             directoryContent->find(testNameExt) ==
+                               directoryContent->end()) {
+                           if (this->DebugState) {
+                             this->DebugState->FailedAt(
+                               cmSystemTools::CollapseFullPath(testNameExt,
+                                                               path));
+                           }
+                           return false;
+                         }
+#endif
                          std::string testPath =
                            cmSystemTools::CollapseFullPath(testNameExt, path);
                          if (this->FileIsExecutable(testPath)) {
@@ -131,14 +178,31 @@ struct cmFindProgramHelper
   {
     switch (this->PolicyCMP0109) {
       case cmPolicies::OLD:
+#ifdef __WOS__
+        return cmWOSProgramExistsAsFile(file);
+#else
         return cmSystemTools::FileExists(file, true);
+#endif
       case cmPolicies::NEW:
+#ifdef __WOS__
+        return cmWOSProgramIsExecutableFile(file);
+#else
         return cmSystemTools::FileIsExecutable(file);
+#endif
       default:
         break;
     }
+#ifdef __WOS__
+    bool const isExeOld = cmWOSProgramExistsAsFile(file);
+    if (!isExeOld) {
+      return false;
+    }
+    bool const isExeNew =
+      cmSystemTools::TestFileAccess(file, cmsys::TEST_FILE_EXECUTE);
+#else
     bool const isExeOld = cmSystemTools::FileExists(file, true);
     bool const isExeNew = cmSystemTools::FileIsExecutable(file);
+#endif
     if (isExeNew == isExeOld) {
       return isExeNew;
     }

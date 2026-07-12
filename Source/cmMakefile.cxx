@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -26,6 +28,7 @@
 #  include <cm3p/json/writer.h>
 #endif
 
+#include "cmsys/Directory.hxx"
 #include "cmsys/FStream.hxx"
 #include "cmsys/RegularExpression.hxx"
 #include "cmsys/String.h"
@@ -79,6 +82,38 @@
 
 #ifndef __has_feature
 #  define __has_feature(x) 0
+#endif
+
+#if defined(__WOS__)
+namespace {
+bool cmWOSCachedCMakeRootEntryExists(std::string const& path)
+{
+  std::string const dir = cmSystemTools::GetFilenamePath(path);
+  std::string const name = cmSystemTools::GetFilenameName(path);
+  if (dir.empty() || name.empty()) {
+    return false;
+  }
+
+  static std::map<std::string, std::set<std::string>> directoryCache;
+  auto entry = directoryCache.find(dir);
+  if (entry == directoryCache.end()) {
+    std::set<std::string> content;
+    cmsys::Directory directory;
+    if (directory.Load(dir)) {
+      unsigned long const n = directory.GetNumberOfFiles();
+      for (unsigned long i = 0; i < n; ++i) {
+        std::string const& file = directory.GetFileName(i);
+        if (file != "." && file != "..") {
+          content.insert(file);
+        }
+      }
+    }
+    entry = directoryCache.emplace(dir, std::move(content)).first;
+  }
+
+  return entry->second.find(name) != entry->second.end();
+}
+}
 #endif
 
 // Select a recursion limit that fits within the stack size.
@@ -1625,7 +1660,9 @@ void cmMakefile::Configure()
     this->StateSnapshot.GetDirectory().GetCurrentBinary(), "/CMakeFiles");
   cmSystemTools::MakeDirectory(filesDir);
 
+#if !defined(__WOS__)
   assert(cmSystemTools::FileExists(currentStart, true));
+#endif
 
   // In the top-most directory, cmake_minimum_required() may not have been
   // called yet, so ApplyPolicyVersion() may not have handled the default
@@ -1659,6 +1696,17 @@ void cmMakefile::Configure()
     }
 #endif
 
+#if defined(__WOS__)
+    cmSystemTools::Stat_t currentStartStat;
+    if (cmSystemTools::Stat(currentStart, &currentStartStat) != 0 ||
+        S_ISDIR(currentStartStat.st_mode)) {
+      this->IssueMessage(MessageType::FATAL_ERROR,
+                         cmStrCat("The source directory\n  ",
+                                  this->GetCurrentSourceDirectory(),
+                                  "\n"
+                                  "does not contain a CMakeLists.txt file."));
+    }
+#endif
     return;
   }
 
@@ -1773,15 +1821,19 @@ void cmMakefile::ConfigureSubDirectory(cmMakefile* mf)
     cmSystemTools::Message(msg);
   }
 
+#if !defined(__WOS__)
   std::string currentStartFile =
     this->GetCMakeInstance()->GetCMakeListFile(currentStart);
-  if (!cmSystemTools::FileExists(currentStartFile, true)) {
+  bool const currentStartFileExists =
+    cmSystemTools::FileExists(currentStartFile, true);
+  if (!currentStartFileExists) {
     this->IssueMessage(MessageType::FATAL_ERROR,
                        cmStrCat("The source directory\n  ", currentStart,
                                 "\n"
                                 "does not contain a CMakeLists.txt file."));
     return;
   }
+#endif
   // finally configure the subdir
   mf->Configure();
 
@@ -3567,7 +3619,11 @@ std::string cmMakefile::GetModulesFile(cm::string_view filename, bool& system,
   moduleInCMakeRoot =
     cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules/", filename);
   cmSystemTools::ConvertToUnixSlashes(moduleInCMakeRoot);
+#if defined(__WOS__)
+  if (!cmWOSCachedCMakeRootEntryExists(moduleInCMakeRoot)) {
+#else
   if (!cmSystemTools::FileExists(moduleInCMakeRoot)) {
+#endif
     if (debug) {
       debugBuffer = cmStrCat(debugBuffer, "  ", moduleInCMakeRoot, '\n');
     }
@@ -3701,10 +3757,23 @@ int cmMakefile::ConfigureFile(std::string const& infile,
                                   " into a source directory."));
     return 0;
   }
+#if defined(__WOS__)
+  cmSystemTools::Stat_t sinfileStat;
+  if (permissions == 0) {
+    if (cmSystemTools::Stat(infile, &sinfileStat) != 0) {
+      cmSystemTools::Error(cmStrCat("File ", infile, " does not exist."));
+      return 0;
+    }
+  } else if (!cmSystemTools::FileExists(infile)) {
+    cmSystemTools::Error(cmStrCat("File ", infile, " does not exist."));
+    return 0;
+  }
+#else
   if (!cmSystemTools::FileExists(infile)) {
     cmSystemTools::Error(cmStrCat("File ", infile, " does not exist."));
     return 0;
   }
+#endif
   std::string soutfile = outfile;
   std::string const& sinfile = infile;
   this->AddCMakeDependFile(sinfile);
@@ -3716,7 +3785,11 @@ int cmMakefile::ConfigureFile(std::string const& infile,
   this->AddCMakeOutputFile(soutfile);
 
   if (permissions == 0) {
+#if defined(__WOS__)
+    permissions = sinfileStat.st_mode;
+#else
     cmSystemTools::GetPermissions(sinfile, permissions);
+#endif
   }
 
   std::string::size_type pos = soutfile.rfind('/');

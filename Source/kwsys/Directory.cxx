@@ -21,6 +21,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__WOS__)
+#  include <dirent.h>
+#endif
+
 #if defined(_WIN32) && !defined(__CYGWIN__)
 #  include <windows.h>
 
@@ -45,15 +49,25 @@ public:
 #if defined(_WIN32) && !defined(__CYGWIN__)
     WIN32_FIND_DATAW FindData;
 #endif
+#if defined(__WOS__)
+    unsigned char Type;
+#endif
     FileData(std::string name
 #if defined(_WIN32) && !defined(__CYGWIN__)
              ,
              WIN32_FIND_DATAW data
 #endif
+#if defined(__WOS__)
+             ,
+             unsigned char type = DT_UNKNOWN
+#endif
              )
       : Name(std::move(name))
 #if defined(_WIN32) && !defined(__CYGWIN__)
       , FindData(std::move(data))
+#endif
+#if defined(__WOS__)
+      , Type(type)
 #endif
     {
     }
@@ -117,6 +131,19 @@ bool Directory::FileIsDirectory(std::size_t i) const
 #if defined(_WIN32) && !defined(__CYGWIN__)
   auto const& data = this->Internal->Files[i].FindData;
   return (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#elif defined(__WOS__)
+  unsigned char type = this->Internal->Files[i].Type;
+#  if defined(DT_WOSLINK)
+  type &= ~DT_WOSLINK;
+#  endif
+  if (type == DT_DIR) {
+    return true;
+  }
+  if (type != DT_UNKNOWN && type != DT_LNK) {
+    return false;
+  }
+  std::string const& path = this->GetFilePath(i);
+  return kwsys::SystemTools::FileIsDirectory(path);
 #else
   std::string const& path = this->GetFilePath(i);
   return kwsys::SystemTools::FileIsDirectory(path);
@@ -130,6 +157,18 @@ bool Directory::FileIsSymlink(std::size_t i) const
   auto const& data = this->Internal->Files[i].FindData;
   return kwsys::SystemTools::FileIsSymlinkWithAttr(
     Encoding::ToWindowsExtendedPath(path), data.dwFileAttributes);
+#elif defined(__WOS__)
+  unsigned char type = this->Internal->Files[i].Type;
+#  if defined(DT_WOSLINK)
+  type &= ~DT_WOSLINK;
+#  endif
+  if (type == DT_LNK) {
+    return true;
+  }
+  if (type != DT_UNKNOWN) {
+    return false;
+  }
+  return kwsys::SystemTools::FileIsSymlink(path);
 #else
   return kwsys::SystemTools::FileIsSymlink(path);
 #endif
@@ -300,7 +339,11 @@ Status Directory::Load(std::string const& name, std::string* errorMessage)
 
   errno = 0;
   for (kwsys_dirent* d = readdir(dir); d; d = readdir(dir)) {
+#  if defined(__WOS__)
+    this->Internal->Files.emplace_back(d->d_name, d->d_type);
+#  else
     this->Internal->Files.emplace_back(d->d_name);
+#  endif
   }
   if (errno != 0) {
     if (errorMessage) {

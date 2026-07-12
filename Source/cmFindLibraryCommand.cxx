@@ -112,6 +112,44 @@ static bool cmLibDirsLinked(std::string const& l, std::string const& r)
     cmSystemTools::GetRealPath(l) == cmSystemTools::GetRealPath(r);
 }
 
+#if defined(__WOS__)
+static bool cmListedLibraryEntryIsFile(std::string const& path)
+{
+  cmSystemTools::Stat_t st;
+  return cmSystemTools::Stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
+static bool cmWOSPathIsDirectory(std::string const& path)
+{
+  cmSystemTools::Stat_t st;
+  return cmSystemTools::Stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool cmListedDirectoryIsDirectory(cmGlobalGenerator* gg,
+                                         std::string const& path)
+{
+  if (path.empty()) {
+    return false;
+  }
+
+  std::string trimmed = path;
+  while (trimmed.size() > 1 && trimmed.back() == '/') {
+    trimmed.pop_back();
+  }
+
+  std::string const parent = cmSystemTools::GetFilenamePath(trimmed);
+  std::string const name = cmSystemTools::GetFilenameName(trimmed);
+  if (!parent.empty() && !name.empty()) {
+    std::set<std::string> const& entries = gg->GetDirectoryContent(parent);
+    if (entries.find(name) == entries.end()) {
+      return false;
+    }
+  }
+
+  return cmWOSPathIsDirectory(trimmed);
+}
+#endif
+
 void cmFindLibraryCommand::AddArchitecturePath(
   std::string const& dir, std::string::size_type start_pos, char const* suffix,
   bool fresh)
@@ -121,11 +159,21 @@ void cmFindLibraryCommand::AddArchitecturePath(
   if (pos != std::string::npos) {
     // Check for "lib".
     std::string lib = dir.substr(0, pos + 3);
+#if defined(__WOS__)
+    bool use_lib =
+      cmListedDirectoryIsDirectory(this->Makefile->GetGlobalGenerator(), lib);
+#else
     bool use_lib = cmSystemTools::FileIsDirectory(lib);
+#endif
 
     // Check for "lib<suffix>" and use it first.
     std::string libX = lib + suffix;
+#if defined(__WOS__)
+    bool use_libX =
+      cmListedDirectoryIsDirectory(this->Makefile->GetGlobalGenerator(), libX);
+#else
     bool use_libX = cmSystemTools::FileIsDirectory(libX);
+#endif
 
     // Avoid copies of the same directory due to symlinks.
     if (use_libX && use_lib && cmLibDirsLinked(libX, lib)) {
@@ -145,11 +193,21 @@ void cmFindLibraryCommand::AddArchitecturePath(
 
   if (fresh) {
     // Check for the original unchanged path.
+#if defined(__WOS__)
+    bool use_dir =
+      cmListedDirectoryIsDirectory(this->Makefile->GetGlobalGenerator(), dir);
+#else
     bool use_dir = cmSystemTools::FileIsDirectory(dir);
+#endif
 
     // Check for <dir><suffix>/ and use it first.
     std::string dirX = dir + suffix;
+#if defined(__WOS__)
+    bool use_dirX =
+      cmListedDirectoryIsDirectory(this->Makefile->GetGlobalGenerator(), dirX);
+#else
     bool use_dirX = cmSystemTools::FileIsDirectory(dirX);
+#endif
 
     // Avoid copies of the same directory due to symlinks.
     if (use_dirX && use_dir && cmLibDirsLinked(dirX, dir)) {
@@ -247,7 +305,8 @@ struct cmFindLibraryHelper
   void AddName(std::string const& name);
   void SetName(std::string const& name);
   bool CheckDirectory(std::string const& path);
-  bool CheckDirectoryForName(std::string const& path, Name& name);
+  bool CheckDirectoryForName(std::string const& path, Name& name,
+                             std::set<std::string> const& files);
 
   bool Validate(std::string const& path) const
   {
@@ -437,16 +496,17 @@ void cmFindLibraryHelper::SetName(std::string const& name)
 
 bool cmFindLibraryHelper::CheckDirectory(std::string const& path)
 {
+  std::set<std::string> const& files = this->GG->GetDirectoryContent(path);
   for (Name& i : this->Names) {
-    if (this->CheckDirectoryForName(path, i)) {
+    if (this->CheckDirectoryForName(path, i, files)) {
       return true;
     }
   }
   return false;
 }
 
-bool cmFindLibraryHelper::CheckDirectoryForName(std::string const& path,
-                                                Name& name)
+bool cmFindLibraryHelper::CheckDirectoryForName(
+  std::string const& path, Name& name, std::set<std::string> const& files)
 {
   // If the original library name provided by the user matches one of
   // the suffixes, try it first.  This allows users to search
@@ -456,7 +516,18 @@ bool cmFindLibraryHelper::CheckDirectoryForName(std::string const& path,
   if (name.TryRaw) {
     std::string testPath = cmStrCat(path, name.Raw);
 
-    if (cmSystemTools::FileExists(testPath, true)) {
+#if defined(__WOS__)
+    bool const rawMayExist =
+      name.Raw.find('/') != std::string::npos ||
+      files.find(name.Raw) != files.end();
+    bool const rawExistsAsFile =
+      rawMayExist && cmListedLibraryEntryIsFile(testPath);
+#else
+    bool const rawMayExist = true;
+    bool const rawExistsAsFile =
+      rawMayExist && cmSystemTools::FileExists(testPath, true);
+#endif
+    if (rawExistsAsFile) {
       testPath = cmSystemTools::ToNormalizedPathOnDisk(testPath);
       if (this->Validate(testPath)) {
         this->DebugLibraryFound(name.Raw, path);
@@ -474,13 +545,16 @@ bool cmFindLibraryHelper::CheckDirectoryForName(std::string const& path,
   unsigned int bestMinor = 0;
 
   // Search for a file matching the library name regex.
+#if defined(__WOS__)
+  cmSystemTools::DirCase const dirCase = cmSystemTools::DirCase::Sensitive;
+#else
   cm::optional<cmSystemTools::DirCase> dirCase =
     cmSystemTools::GetDirCase(path).value_or(
       cmSystemTools::DirCase::Sensitive);
+#endif
   cmsys::RegularExpression& regex =
     dirCase == cmSystemTools::DirCase::Insensitive ? name.ICaseRegex
                                                    : name.Regex;
-  std::set<std::string> const& files = this->GG->GetDirectoryContent(path);
   for (std::string const& origName : files) {
     std::string testName = dirCase == cmSystemTools::DirCase::Insensitive
       ? cmSystemTools::LowerCase(origName)
@@ -489,7 +563,11 @@ bool cmFindLibraryHelper::CheckDirectoryForName(std::string const& path,
     if (regex.find(testName)) {
       std::string testPath = cmStrCat(path, origName);
       // Make sure the path is readable and is not a directory.
+#if defined(__WOS__)
+      if (cmListedLibraryEntryIsFile(testPath)) {
+#else
       if (cmSystemTools::FileExists(testPath, true)) {
+#endif
         testPath = cmSystemTools::ToNormalizedPathOnDisk(testPath);
         if (!this->Validate(testPath)) {
           continue;

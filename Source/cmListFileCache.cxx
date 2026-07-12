@@ -441,10 +441,17 @@ cm::optional<cmListFileContext> cmListFileParser::CheckNesting() const
 bool cmListFile::ParseFile(std::string const& filename, cmMakefile const* mf,
                            cmListFileBacktrace const& lfbt)
 {
+#if defined(__WOS__)
+  cmSystemTools::Stat_t st;
+  if (cmSystemTools::Stat(filename, &st) != 0 || S_ISDIR(st.st_mode)) {
+    return false;
+  }
+#else
   if (!cmSystemTools::FileExists(filename) ||
       cmSystemTools::FileIsDirectory(filename)) {
     return false;
   }
+#endif
 
   cmListFileParser parser(this, lfbt, mf, filename);
   return parser.ParseFile();

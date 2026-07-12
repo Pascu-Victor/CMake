@@ -2,6 +2,7 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmSourceFile.h"
 
+#include <set>
 #include <utility>
 
 #include <cm/string_view>
@@ -19,6 +20,21 @@
 #include "cmSystemTools.h"
 #include "cmValue.h"
 #include "cmake.h"
+
+#if defined(__WOS__)
+static bool cmWOSDirectoryEntryMayExist(cmMakefile const* makefile,
+                                        std::string const& path)
+{
+  std::string const dir = cmSystemTools::GetFilenamePath(path);
+  std::string const name = cmSystemTools::GetFilenameName(path);
+  if (name.empty()) {
+    return true;
+  }
+  std::set<std::string> const& content =
+    makefile->GetGlobalGenerator()->GetDirectoryContent(dir);
+  return content.find(name) != content.end();
+}
+#endif
 
 cmSourceFile::cmSourceFile(cmMakefile* mf, std::string const& name,
                            bool generated, cmSourceFileLocationKind kind)
@@ -180,7 +196,14 @@ bool cmSourceFile::FindFullPath(std::string* error,
         makefile->GetGlobalGenerator()->IsGeneratedFile(fullPath)) {
       this->IsGenerated = true;
     }
-    if (this->IsGenerated || cmSystemTools::FileExists(fullPath)) {
+    if (this->IsGenerated
+#if defined(__WOS__)
+        || (cmWOSDirectoryEntryMayExist(makefile, fullPath) &&
+            cmSystemTools::FileExists(fullPath))
+#else
+        || cmSystemTools::FileExists(fullPath)
+#endif
+    ) {
       this->FullPath = fullPath;
       return true;
     }
@@ -197,7 +220,14 @@ bool cmSourceFile::FindFullPath(std::string* error,
               makefile->GetGlobalGenerator()->IsGeneratedFile(extPath)) {
             this->IsGenerated = true;
           }
-          if (this->IsGenerated || cmSystemTools::FileExists(extPath)) {
+          if (this->IsGenerated
+#if defined(__WOS__)
+              || (cmWOSDirectoryEntryMayExist(makefile, extPath) &&
+                  cmSystemTools::FileExists(extPath))
+#else
+              || cmSystemTools::FileExists(extPath)
+#endif
+          ) {
             this->FullPath = extPath;
             if (cmp0115 == cmPolicies::WARN) {
               std::string warning = cmStrCat("File:\n  "_s, extPath);

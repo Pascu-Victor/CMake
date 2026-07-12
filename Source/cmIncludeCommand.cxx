@@ -142,6 +142,7 @@ bool cmIncludeCommand(std::vector<std::string> const& args,
   std::string listFile = cmSystemTools::CollapseFullPath(
     fname, status.GetMakefile().GetCurrentSourceDirectory());
 
+#if !defined(__WOS__)
   bool const fileDoesnotExist = !cmSystemTools::FileExists(listFile);
   bool const fileIsDirectory = cmSystemTools::FileIsDirectory(listFile);
   if (fileDoesnotExist || fileIsDirectory) {
@@ -160,6 +161,7 @@ bool cmIncludeCommand(std::vector<std::string> const& args,
       return false;
     }
   }
+#endif
 
   bool const readit = status.GetMakefile().ReadDependentFile(
     listFile, policyScope, diagnosticScope);
@@ -170,10 +172,29 @@ bool cmIncludeCommand(std::vector<std::string> const& args,
       resultVarName, readit ? fname_abs.c_str() : "NOTFOUND");
   }
 
-  if (!optional && !readit && !cmSystemTools::GetFatalErrorOccurred()) {
-    std::string m = cmStrCat("could not load requested file:\n  ", fname);
-    status.SetError(m);
-    return false;
+  if (!readit) {
+    if (optional) {
+      return true;
+    }
+    if (!cmSystemTools::GetFatalErrorOccurred()) {
+#if defined(__WOS__)
+      cmSystemTools::Stat_t listFileStat;
+      bool const fileDoesnotExist =
+        cmSystemTools::Stat(listFile, &listFileStat) != 0;
+      bool const fileIsDirectory =
+        !fileDoesnotExist && S_ISDIR(listFileStat.st_mode);
+      if (fileDoesnotExist) {
+        status.SetError(cmStrCat("could not find requested file:\n  ", fname));
+        return false;
+      }
+      if (fileIsDirectory) {
+        status.SetError(cmStrCat("requested file is a directory:\n  ", fname));
+        return false;
+      }
+#endif
+      status.SetError(cmStrCat("could not load requested file:\n  ", fname));
+      return false;
+    }
   }
 
   if (status.GetMakefile().GetStateSnapshot().GetUnwindState() ==

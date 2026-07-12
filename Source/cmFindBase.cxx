@@ -538,7 +538,8 @@ void cmFindBase::NormalizeFindResult()
             this->Makefile->GetCMakeInstance()->GetCMakeWorkingDirectory()))
           .Normal()
           .GenericString();
-      if (!cmSystemTools::FileExists(value, false)) {
+      if (value != *existingValue &&
+          !cmSystemTools::FileExists(value, false)) {
         value = *existingValue;
       }
     }

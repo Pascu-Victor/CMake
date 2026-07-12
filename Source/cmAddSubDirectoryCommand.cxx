@@ -12,6 +12,16 @@
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
 
+namespace {
+#if defined(__WOS__)
+bool cmWOSIsDirectory(std::string const& path)
+{
+  cmSystemTools::Stat_t st;
+  return cmSystemTools::Stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+#endif
+}
+
 bool cmAddSubDirectoryCommand(std::vector<std::string> const& args,
                               cmExecutionStatus& status)
 {
@@ -59,7 +69,11 @@ bool cmAddSubDirectoryCommand(std::vector<std::string> const& args,
   } else {
     srcPath = cmStrCat(mf.GetCurrentSourceDirectory(), '/', srcArg);
   }
+#if defined(__WOS__)
+  if (!cmWOSIsDirectory(srcPath)) {
+#else
   if (!cmSystemTools::FileIsDirectory(srcPath)) {
+#endif
     std::string error = cmStrCat("given source \"", srcArg,
                                  "\" which is not an existing directory.");
     status.SetError(error);

@@ -9,7 +9,7 @@
 #if defined(_WIN32) && (defined(_MSC_VER) || defined(__MINGW32__))
 #  define KWSYS_WINDOWS_DIRS
 #else
-#  if defined(__SUNPRO_CC)
+#  if defined(__SUNPRO_CC) || defined(__WOS__)
 #    include <fcntl.h>
 #  endif
 #endif
@@ -34,6 +34,10 @@
 #include <sstream>
 #include <utility>
 #include <vector>
+
+#if defined(__WOS__)
+#  include <mutex>
+#endif
 
 #ifdef _WIN32
 #  include <cwchar>
@@ -414,6 +418,112 @@ inline void Realpath(std::string const& path, std::string& resolved_path,
 #endif
 
 namespace KWSYS_NAMESPACE {
+
+#if defined(__WOS__)
+std::set<std::string>& WOSMkdirCache()
+{
+  static auto* cache = new std::set<std::string>();
+  return *cache;
+}
+
+std::mutex& WOSMkdirCacheMutex()
+{
+  static auto* mutex = new std::mutex();
+  return *mutex;
+}
+
+bool WOSMkdirCacheable(std::string const& dir)
+{
+  return !dir.empty() && dir[0] == '/';
+}
+
+bool WOSPathIsDirectory(std::string const& dir)
+{
+  struct stat st;
+  return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool WOSMkdirCacheContains(std::string const& dir)
+{
+  if (!WOSMkdirCacheable(dir)) {
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(WOSMkdirCacheMutex());
+    if (WOSMkdirCache().find(dir) == WOSMkdirCache().end()) {
+      return false;
+    }
+  }
+  if (WOSPathIsDirectory(dir)) {
+    return true;
+  }
+  std::lock_guard<std::mutex> lock(WOSMkdirCacheMutex());
+  WOSMkdirCache().erase(dir);
+  return false;
+}
+
+void WOSMkdirCacheStore(std::string const& dir)
+{
+  if (!WOSMkdirCacheable(dir)) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(WOSMkdirCacheMutex());
+  WOSMkdirCache().insert(dir);
+}
+
+bool WOSPathIsSameOrChild(std::string const& path, std::string const& root)
+{
+  if (path.size() < root.size() || path.compare(0, root.size(), root) != 0) {
+    return false;
+  }
+  return path.size() == root.size() || root == "/" ||
+    (!root.empty() && root.back() == '/') || path[root.size()] == '/';
+}
+
+void WOSMkdirCacheEraseSubtree(std::string const& dir)
+{
+  if (!WOSMkdirCacheable(dir)) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(WOSMkdirCacheMutex());
+  auto& cache = WOSMkdirCache();
+  for (auto it = cache.lower_bound(dir); it != cache.end();) {
+    if (!WOSPathIsSameOrChild(*it, dir)) {
+      break;
+    }
+    it = cache.erase(it);
+  }
+}
+
+Status WOSMakeDirectoryCached(std::string const& dir, mode_t const* mode)
+{
+  if (dir.empty()) {
+    return Status::POSIX(EINVAL);
+  }
+  if (WOSMkdirCacheContains(dir)) {
+    return Status::Success();
+  }
+  if (Mkdir(dir, mode) == 0) {
+    WOSMkdirCacheStore(dir);
+    return Status::Success();
+  }
+  if (errno == EEXIST && WOSPathIsDirectory(dir)) {
+    WOSMkdirCacheStore(dir);
+    return Status::Success();
+  }
+  return Status::POSIX_errno();
+}
+
+void WOSTryMakeDirectoryPrefix(std::string const& dir, mode_t const* mode)
+{
+  if (dir.empty() || WOSMkdirCacheContains(dir)) {
+    return;
+  }
+  if (Mkdir(dir, mode) == 0 || (errno == EEXIST && WOSPathIsDirectory(dir))) {
+    WOSMkdirCacheStore(dir);
+  }
+}
+#endif
 
 double SystemTools::GetTime()
 {
@@ -932,6 +1042,19 @@ Status SystemTools::MakeDirectory(std::string const& path, mode_t const* mode)
   if (path.empty()) {
     return Status::POSIX(EINVAL);
   }
+#if defined(__WOS__)
+  std::string dir = path;
+  SystemTools::ConvertToUnixSlashes(dir);
+
+  std::string::size_type pos = 0;
+  while ((pos = dir.find('/', pos)) != std::string::npos) {
+    WOSTryMakeDirectoryPrefix(dir.substr(0, pos), mode);
+
+    ++pos;
+  }
+
+  return WOSMakeDirectoryCached(dir, mode);
+#else
   if (SystemTools::PathExists(path)) {
     if (SystemTools::FileIsDirectory(path)) {
       return Status::Success();
@@ -959,6 +1082,7 @@ Status SystemTools::MakeDirectory(std::string const& path, mode_t const* mode)
   }
 
   return Status::Success();
+#endif
 }
 
 // replace replace with with as many times as it shows up in source.
@@ -1391,6 +1515,8 @@ bool SystemTools::PathExists(std::string const& path)
 #if defined(_WIN32)
   return (GetFileAttributesW(Encoding::ToWindowsExtendedPath(path).c_str()) !=
           INVALID_FILE_ATTRIBUTES);
+#elif defined(__WOS__)
+  return faccessat(AT_FDCWD, path.c_str(), F_OK, AT_SYMLINK_NOFOLLOW) == 0;
 #else
   struct stat st;
   return lstat(path.c_str(), &st) == 0;
@@ -1462,6 +1588,8 @@ bool SystemTools::FileExists(std::string const& filename)
 // SCO OpenServer 5.0.7/3.2's command has 711 permission.
 #  if defined(_SCO_DS)
   return access(filename.c_str(), F_OK) == 0;
+#  elif defined(__WOS__)
+  return faccessat(AT_FDCWD, filename.c_str(), R_OK, 0) == 0;
 #  else
   return access(filename.c_str(), R_OK) == 0;
 #  endif
@@ -1478,12 +1606,23 @@ bool SystemTools::FileExists(char const* filename, bool isFile)
 
 bool SystemTools::FileExists(std::string const& filename, bool isFile)
 {
+#if defined(__WOS__)
+  if (filename.empty()) {
+    return false;
+  }
+  if (!isFile) {
+    return SystemTools::FileExists(filename);
+  }
+  SystemTools::Stat_t fs;
+  return SystemTools::Stat(filename, &fs) == 0 && !S_ISDIR(fs.st_mode);
+#else
   if (SystemTools::FileExists(filename)) {
     // If isFile is set return not FileIsDirectory,
     // so this will only be true if it is a file
     return !isFile || !SystemTools::FileIsDirectory(filename);
   }
   return false;
+#endif
 }
 
 bool SystemTools::TestFileAccess(char const* filename,
@@ -1512,7 +1651,11 @@ bool SystemTools::TestFileAccess(std::string const& filename,
   return _waccess(Encoding::ToWindowsExtendedPath(filename).c_str(),
                   permissions) == 0;
 #else
+#  if defined(__WOS__)
+  return faccessat(AT_FDCWD, filename.c_str(), permissions, 0) == 0;
+#  else
   return access(filename.c_str(), permissions) == 0;
+#  endif
 #endif
 }
 
@@ -2863,6 +3006,10 @@ Status SystemTools::RemoveADirectory(std::string const& source)
 
   if (Rmdir(source) != 0) {
     status = Status::POSIX_errno();
+#if defined(__WOS__)
+  } else {
+    WOSMkdirCacheEraseSubtree(source);
+#endif
   }
   return status;
 }
@@ -3095,7 +3242,18 @@ bool SystemTools::FileIsExecutable(std::string const& inName)
   // readable and therefore also executable:
   return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 #else
+#  if defined(__WOS__)
+  if (!TestFileAccess(inName, TEST_FILE_EXECUTE)) {
+    return false;
+  }
+  char local_buffer[KWSYS_SYSTEMTOOLS_MAXPATH];
+  std::string string_buffer;
+  auto const name = RemoveTrailingSlashes(inName, local_buffer, string_buffer);
+  struct stat fs;
+  return (stat(name, &fs) == 0) && !S_ISDIR(fs.st_mode);
+#  else
   return !FileIsDirectory(inName) && TestFileAccess(inName, TEST_FILE_EXECUTE);
+#  endif
 #endif
 }
 
@@ -3142,6 +3300,9 @@ bool SystemTools::FileIsSymlink(std::string const& name)
 #if defined(_WIN32)
   std::wstring path = Encoding::ToWindowsExtendedPath(name);
   return FileIsSymlinkWithAttr(path, GetFileAttributesW(path.c_str()));
+#elif defined(__WOS__)
+  char ignored;
+  return readlinkat(AT_FDCWD, name.c_str(), &ignored, sizeof(ignored)) >= 0;
 #else
   struct stat fs;
   return (lstat(name.c_str(), &fs) == 0) && S_ISLNK(fs.st_mode);

@@ -8,6 +8,7 @@
 #include <cm/string_view>
 #include <cmext/string_view>
 
+#include <sys/stat.h>
 #include <sys/types.h>
 
 #include "cmDiagnostics.h"
@@ -17,6 +18,16 @@
 #include "cmNewLineStyle.h"
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
+
+namespace {
+#if defined(__WOS__)
+bool cmWOSIsDirectory(std::string const& path)
+{
+  cmSystemTools::Stat_t st;
+  return cmSystemTools::Stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+#endif
+}
 
 // cmConfigureFileCommand
 bool cmConfigureFileCommand(std::vector<std::string> const& args,
@@ -32,7 +43,11 @@ bool cmConfigureFileCommand(std::vector<std::string> const& args,
     inFile, status.GetMakefile().GetCurrentSourceDirectory());
 
   // If the input location is a directory, error out.
+#if defined(__WOS__)
+  if (cmWOSIsDirectory(inputFile)) {
+#else
   if (cmSystemTools::FileIsDirectory(inputFile)) {
+#endif
     status.SetError(cmStrCat("input location\n  ", inputFile,
                              "\n"
                              "is a directory but a file was expected."));

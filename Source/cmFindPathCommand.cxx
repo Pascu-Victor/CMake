@@ -2,6 +2,8 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmFindPathCommand.h"
 
+#include <map>
+#include <set>
 #include <utility>
 
 #include <cm/memory>
@@ -9,6 +11,8 @@
 #include "cmsys/Glob.hxx"
 
 #include "cmFindCommon.h"
+#include "cmGlobalGenerator.h"
+#include "cmMakefile.h"
 #include "cmStateTypes.h"
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
@@ -132,10 +136,27 @@ std::string cmFindPathCommand::FindHeaderInFramework(
 std::string cmFindPathCommand::FindNormalHeader()
 {
   std::string tryPath;
+#if defined(__WOS__)
+  std::map<std::string, std::set<std::string> const*> directoryContentCache;
+#endif
   for (std::string const& n : this->Names) {
     for (std::string const& sp : this->SearchPaths) {
       tryPath = cmStrCat(sp, n);
-      if (cmSystemTools::FileExists(tryPath) &&
+#if defined(__WOS__)
+      bool headerMayExist = true;
+      if (!sp.empty() && n.find('/') == std::string::npos) {
+        auto cacheEntry = directoryContentCache.emplace(sp, nullptr);
+        if (cacheEntry.second) {
+          cacheEntry.first->second =
+            &this->Makefile->GetGlobalGenerator()->GetDirectoryContent(sp);
+        }
+        headerMayExist =
+          cacheEntry.first->second->find(n) != cacheEntry.first->second->end();
+      }
+#else
+      bool const headerMayExist = true;
+#endif
+      if (headerMayExist && cmSystemTools::FileExists(tryPath) &&
           this->Validate(this->IncludeFileInPath ? tryPath : sp)) {
         if (this->DebugState) {
           this->DebugState->FoundAt(tryPath);

@@ -29,6 +29,7 @@
 #include "cmDiagnostics.h"
 #include "cmExecutionStatus.h"
 #include "cmFindPackageStack.h"
+#include "cmGlobalGenerator.h"
 #include "cmList.h"
 #include "cmListFileCache.h"
 #include "cmMakefile.h"
@@ -66,6 +67,44 @@ namespace {
 
 using pdt = cmFindPackageCommand::PackageDescriptionType;
 using ParsedVersion = cmPackageInfoReader::Pep440Version;
+
+#if defined(__WOS__)
+bool cmWOSFileExistsAndIsNotDirectory(std::string const& path)
+{
+  cmSystemTools::Stat_t st;
+  return cmSystemTools::Stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
+bool cmWOSPathIsDirectory(std::string const& path)
+{
+  cmSystemTools::Stat_t st;
+  return cmSystemTools::Stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool cmWOSListedPathIsDirectory(cmGlobalGenerator* gg,
+                                std::string const& path)
+{
+  if (path.empty()) {
+    return false;
+  }
+
+  std::string trimmed = path;
+  while (trimmed.size() > 1 && trimmed.back() == '/') {
+    trimmed.pop_back();
+  }
+
+  std::string const parent = cmSystemTools::GetFilenamePath(trimmed);
+  std::string const name = cmSystemTools::GetFilenameName(trimmed);
+  if (!parent.empty() && !name.empty()) {
+    std::set<std::string> const& entries = gg->GetDirectoryContent(parent);
+    if (entries.find(name) == entries.end()) {
+      return false;
+    }
+  }
+
+  return cmWOSPathIsDirectory(trimmed);
+}
+#endif
 
 template <template <typename> class Op>
 struct StrverscmpOp
@@ -187,14 +226,14 @@ public:
     }
 
     while (this->CurrentIdx < this->DirectoryLister.GetNumberOfFiles()) {
-      std::string const& fname =
-        this->DirectoryLister.GetFileName(this->CurrentIdx++);
+      auto const idx = this->CurrentIdx++;
+      std::string const& fname = this->DirectoryLister.GetFileName(idx);
       if (isDirentryToIgnore(fname)) {
         continue;
       }
       if (cmsysString_strcasecmp(fname.c_str(), this->DirName.data()) == 0) {
         auto candidate = cmStrCat(parent, fname, '/');
-        if (cmSystemTools::FileIsDirectory(candidate)) {
+        if (this->DirectoryLister.FileIsDirectory(idx)) {
           return candidate;
         }
       }
@@ -230,11 +269,10 @@ public:
     // Construct a list of matches if not yet
     if (this->Matches.empty()) {
       cmsys::Directory directoryLister;
-      // ALERT `Directory::Load()` keeps only names
-      // internally and LOST entry type from `dirent`.
-      // So, `Directory::FileIsDirectory` gonna use
-      // `SystemTools::FileIsDirectory()` and waste a syscall.
-      // TODO Need to enhance the `Directory` class.
+#if defined(__WOS__)
+      // Directory::Load() keeps dirent type on WOS, so FileIsDirectory()
+      // can avoid a stat when the filesystem reports a useful d_type.
+#endif
       directoryLister.Load(parent);
 
       // ATTENTION Is it guaranteed that first two entries are
@@ -2726,9 +2764,9 @@ void cmFindPackageCommand::LoadPackageRegistryDir(std::string const& dir,
 
   std::string fname;
   for (unsigned long i = 0; i < files.GetNumberOfFiles(); ++i) {
-    fname = cmStrCat(dir, '/', files.GetFileName(i));
+    if (!files.FileIsDirectory(i)) {
+      fname = cmStrCat(dir, '/', files.GetFileName(i));
 
-    if (!cmSystemTools::FileIsDirectory(fname)) {
       // Hold this file hostage until it behaves.
       cmFindPackageCommandHoldFile holdFile(fname.c_str());
 
@@ -2754,6 +2792,17 @@ bool cmFindPackageCommand::CheckPackageRegistryEntry(std::string const& fname,
   if (cmSystemTools::FileIsFullPath(fname)) {
     // The first line in the stream is the full path to a file or
     // directory containing the package.
+#if defined(__WOS__)
+    cmSystemTools::Stat_t st;
+    if (cmSystemTools::Stat(fname, &st) == 0) {
+      if (!S_ISDIR(st.st_mode)) {
+        outPaths.AddPath(cmSystemTools::GetFilenamePath(fname));
+      } else {
+        outPaths.AddPath(fname);
+      }
+      return true;
+    }
+#else
     if (cmSystemTools::FileExists(fname)) {
       // The path exists.  Look for the package here.
       if (!cmSystemTools::FileIsDirectory(fname)) {
@@ -2763,6 +2812,7 @@ bool cmFindPackageCommand::CheckPackageRegistryEntry(std::string const& fname,
       }
       return true;
     }
+#endif
     // The path does not exist.  Assume the stream content is
     // associated with an old package that no longer exists, and
     // delete it to keep the package registry clean.
@@ -2917,6 +2967,10 @@ bool cmFindPackageCommand::FindConfigFile(std::string const& dir,
                                           std::string& file,
                                           FoundPackageMode& foundMode)
 {
+#if defined(__WOS__)
+  auto const* directoryContent =
+    &this->Makefile->GetGlobalGenerator()->GetDirectoryContent(dir);
+#endif
   for (auto const& config : this->Configs) {
     if (type != pdt::Any && config.Type != type) {
       continue;
@@ -2925,14 +2979,31 @@ bool cmFindPackageCommand::FindConfigFile(std::string const& dir,
     if (this->DebugModeEnabled()) {
       this->DebugBuffer = cmStrCat(this->DebugBuffer, "  ", file, '\n');
     }
-    if (cmSystemTools::FileExists(file, true)) {
+#if defined(__WOS__)
+    bool const configMayExist =
+      config.Name.find('/') != std::string::npos ||
+      directoryContent->find(config.Name) != directoryContent->end();
+    bool const configExists =
+      configMayExist && cmWOSFileExistsAndIsNotDirectory(file);
+#else
+    bool const configMayExist = true;
+    bool const configExists =
+      configMayExist && cmSystemTools::FileExists(file, true);
+#endif
+    if (configExists) {
       // Allow resolving symlinks when the config file is found through a link
       if (this->UseRealPath) {
         file = cmSystemTools::GetRealPath(file);
       } else {
         file = cmSystemTools::ToNormalizedPathOnDisk(file);
       }
-      if (this->CheckVersion(file)) {
+      std::set<std::string> const* versionDirectoryContent = nullptr;
+#if defined(__WOS__)
+      if (!this->UseRealPath && config.Name.find('/') == std::string::npos) {
+        versionDirectoryContent = directoryContent;
+      }
+#endif
+      if (this->CheckVersion(file, versionDirectoryContent)) {
         foundMode = cmFindPackageCommand::FoundMode(config.Type);
         return true;
       }
@@ -2948,7 +3019,9 @@ bool cmFindPackageCommand::FindConfigFile(std::string const& dir,
   return false;
 }
 
-bool cmFindPackageCommand::CheckVersion(std::string const& config_file)
+bool cmFindPackageCommand::CheckVersion(
+  std::string const& config_file,
+  std::set<std::string> const* directoryContent)
 {
   bool result = false; // by default, assume the version is not ok.
   bool haveResult = false;
@@ -3120,17 +3193,30 @@ bool cmFindPackageCommand::CheckVersion(std::string const& config_file)
   } else {
     // Get the filename without the .cmake extension.
     std::string version_file_base = config_file.substr(0, pos);
+    auto versionFileExists = [directoryContent](std::string const& candidate) {
+#if defined(__WOS__)
+      if (directoryContent &&
+          directoryContent->find(cmSystemTools::GetFilenameName(candidate)) ==
+            directoryContent->end()) {
+        return false;
+      }
+      return cmWOSFileExistsAndIsNotDirectory(candidate);
+#else
+      static_cast<void>(directoryContent);
+      return cmSystemTools::FileExists(candidate, true);
+#endif
+    };
 
     // Look for foo-config-version.cmake
     std::string version_file = cmStrCat(version_file_base, "-version.cmake");
-    if (!haveResult && cmSystemTools::FileExists(version_file, true)) {
+    if (!haveResult && versionFileExists(version_file)) {
       result = this->CheckVersionFile(version_file, version);
       haveResult = true;
     }
 
     // Look for fooConfigVersion.cmake
     version_file = cmStrCat(version_file_base, "Version.cmake");
-    if (!haveResult && cmSystemTools::FileExists(version_file, true)) {
+    if (!haveResult && versionFileExists(version_file)) {
       result = this->CheckVersionFile(version_file, version);
       haveResult = true;
     }
@@ -3286,9 +3372,16 @@ bool cmFindPackageCommand::SearchPrefix(std::string const& prefix)
   assert(!prefix.empty() && prefix.back() == '/');
 
   // Skip this if the prefix does not exist.
+#if defined(__WOS__)
+  if (!cmWOSListedPathIsDirectory(this->Makefile->GetGlobalGenerator(),
+                                  prefix)) {
+    return false;
+  }
+#else
   if (!cmSystemTools::FileIsDirectory(prefix)) {
     return false;
   }
+#endif
 
   // Skip this if it's in ignored paths.
   std::string prefixWithoutSlash = prefix;
@@ -3534,9 +3627,16 @@ bool cmFindPackageCommand::SearchEnvironmentPrefix(std::string const& prefix)
   assert(!prefix.empty() && prefix.back() == '/');
 
   // Skip this if the prefix does not exist.
+#if defined(__WOS__)
+  if (!cmWOSListedPathIsDirectory(this->Makefile->GetGlobalGenerator(),
+                                  prefix)) {
+    return false;
+  }
+#else
   if (!cmSystemTools::FileIsDirectory(prefix)) {
     return false;
   }
+#endif
 
   auto searchFn = [this](std::string const& fullPath,
                          PackageDescriptionType type) -> bool {
