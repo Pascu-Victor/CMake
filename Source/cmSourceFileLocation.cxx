@@ -32,7 +32,15 @@ bool WOSDirectoryEntryMayExist(cmMakefile const* makefile,
   if (name.empty()) {
     return true;
   }
-  auto const& content = makefile->GetGlobalGenerator()->GetDirectoryContent(dir);
+  std::string const& binaryRoot = makefile->GetHomeOutputDirectory();
+  if (dir == binaryRoot || cmSystemTools::IsSubDirectory(dir, binaryRoot)) {
+    // A configure_file() output may be newer than the build directory's
+    // mtime resolution.  Do not use a cached negative directory entry in build
+    // trees.
+    return true;
+  }
+  auto const& content =
+    makefile->GetGlobalGenerator()->GetDirectoryContent(dir);
   return content.find(name) != content.end();
 }
 #endif

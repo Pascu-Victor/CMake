@@ -30,6 +30,13 @@ static bool cmWOSDirectoryEntryMayExist(cmMakefile const* makefile,
   if (name.empty()) {
     return true;
   }
+  std::string const& binaryRoot = makefile->GetHomeOutputDirectory();
+  if (dir == binaryRoot || cmSystemTools::IsSubDirectory(dir, binaryRoot)) {
+    // Configure-time generators can add source files without changing a
+    // directory mtime tick.  Build trees are mutable, so their cached listing
+    // must never suppress the authoritative existence check below.
+    return true;
+  }
   std::set<std::string> const& content =
     makefile->GetGlobalGenerator()->GetDirectoryContent(dir);
   return content.find(name) != content.end();
